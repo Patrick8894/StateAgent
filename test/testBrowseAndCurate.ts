@@ -1,5 +1,32 @@
-import { browseAndCurate } from "../src/browseAndCurate";
+import { BrowseConfig, createBrowserAndPage, getDomSnapshot, curateCandidateActions } from "../src/browseAndCurate";
+import { DomSnapshot, CandidateAction } from "../src/types";
 import { PlanStepContext } from "../src/types";
+
+/**
+ * High-level helper: open the page, snapshot the DOM, and curate actions.
+ *
+ * In your larger system, you'd typically:
+ *  - call Planner (LLM) to get PlanStepContext
+ *  - call this browseAndCurate to get snapshot + candidates
+ *  - feed snapshot summary + candidates into LLM for action choice
+ */
+export async function browseAndCurate(
+  config: BrowseConfig,
+  planStep: PlanStepContext
+): Promise<{
+  snapshot: DomSnapshot;
+  candidates: CandidateAction[];
+}> {
+  const { browser, page } = await createBrowserAndPage(config);
+
+  try {
+    const snapshot = await getDomSnapshot(page);
+    const candidates = curateCandidateActions(planStep, snapshot);
+    return { snapshot, candidates };
+  } finally {
+    await browser.close();
+  }
+}
 
 async function main() {
   // Choose ANY URL here — real testing will use Linear/Notion

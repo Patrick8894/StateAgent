@@ -413,28 +413,15 @@ export function curateCandidateActions(
   return actions.slice(0, maxActions);
 }
 
-/**
- * High-level helper: open the page, snapshot the DOM, and curate actions.
- *
- * In your larger system, you'd typically:
- *  - call Planner (LLM) to get PlanStepContext
- *  - call this browseAndCurate to get snapshot + candidates
- *  - feed snapshot summary + candidates into LLM for action choice
- */
-export async function browseAndCurate(
-  config: BrowseConfig,
-  planStep: PlanStepContext
-): Promise<{
-  snapshot: DomSnapshot;
-  candidates: CandidateAction[];
-}> {
-  const { browser, page } = await createBrowserAndPage(config);
 
-  try {
-    const snapshot = await getDomSnapshot(page);
-    const candidates = curateCandidateActions(planStep, snapshot);
-    return { snapshot, candidates };
-  } finally {
-    await browser.close();
-  }
+/**
+ * Optional CLI/debug usage:
+ * Typically called as part of runTask.ts.
+ * Write a small harness (e.g. testBrowseAndCurate.ts) to debug standalone.
+ */
+if (require.main === module) {
+  console.log(
+    "browseAndCurate.ts is intended to be used by the main agent loop.\n" +
+      "Use testBrowseAndCurate.ts if you want to debug this module independently."
+  );
 }

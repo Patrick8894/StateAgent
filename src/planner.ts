@@ -269,26 +269,13 @@ export async function generatePlanForTask(
 }
 
 /**
- * Optional convenience: small CLI runner for manual testing.
+ * Optional CLI/debug usage:
+ * This module is intended to be called by the main agent loop.
+ * For local debugging, use:  npx ts-node src/testPlanner.ts
  */
 if (require.main === module) {
-  (async () => {
-    const [appArg, ...taskParts] = process.argv.slice(2);
-    const appName = appArg || "Linear";
-    const taskText =
-      taskParts.join(" ").trim() ||
-      "Create a new project called 'Softlight Demo'";
-
-    console.log(`Generating plan for app="${appName}" task="${taskText}"...\n`);
-
-    try {
-      const plan = await generatePlanForTask(appName, taskText, {
-        maxSteps: 5,
-      });
-      console.log(JSON.stringify(plan, null, 2));
-    } catch (err) {
-      console.error("Error generating plan:", err);
-      process.exit(1);
-    }
-  })();
+  console.log(
+    "planner.ts is intended to be used by the main agent loop.\n" +
+      "Run `src/testPlanner.ts` for standalone testing."
+  );
 }

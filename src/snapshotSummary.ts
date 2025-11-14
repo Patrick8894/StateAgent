@@ -166,3 +166,16 @@ export function snapshotSummaryToText(summary: SnapshotSummary): string {
 
   return parts.join("\n");
 }
+
+/**
+ * Optional CLI/debug usage:
+ * This module is typically used by the main agent loop.
+ * You can write a small test harness (e.g., testSnapshotSummary.ts)
+ * if you want to debug locally with a fake DomSnapshot.
+ */
+if (require.main === module) {
+  console.log(
+    "snapshotSummary.ts is intended to be used by the main agent loop.\n" +
+      "Create a separate test file (e.g. testSnapshotSummary.ts) to debug locally."
+  );
+}

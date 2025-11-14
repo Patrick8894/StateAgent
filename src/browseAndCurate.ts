@@ -1,5 +1,7 @@
 // src/browseAndCurate.ts
-import { chromium, Browser, Page } from "playwright";
+import fs from "fs";
+import path from "path";
+import { chromium, Browser, BrowserContext, Page } from "playwright";
 import {
   DomSnapshot,
   PlanStepContext,
@@ -20,7 +22,23 @@ export interface BrowseConfig {
 }
 
 /**
+ * Map a URL to a storageState path under ./auth using encodeURIComponent.
+ * Example: "https://linear.app/foo" -> "auth/https%3A%2F%2Flinear.app%2Ffoo.json"
+ */
+function getStorageStatePathForUrl(url: string): string | null {
+  const authDir = path.join(process.cwd(), "auth");
+  const safeName = encodeURIComponent(url);
+  const fullPath = path.join(authDir, `${safeName}.json`);
+
+  if (fs.existsSync(fullPath)) {
+    return fullPath;
+  }
+  return null;
+}
+
+/**
  * Launch a browser and open a page at the given URL.
+ * If a saved login session exists in ./auth for this URL, it will be loaded.
  */
 export async function createBrowserAndPage(
   config: BrowseConfig
@@ -29,7 +47,21 @@ export async function createBrowserAndPage(
     headless: config.headless ?? true,
   });
 
-  const page = await browser.newPage();
+  const storageStatePath = getStorageStatePathForUrl(config.startUrl);
+  let context: BrowserContext;
+
+  if (storageStatePath) {
+    console.log(
+      `[createBrowserAndPage] Using saved storage state: ${storageStatePath}`
+    );
+    context = await browser.newContext({ storageState: storageStatePath });
+  } else {
+    context = await browser.newContext();
+  }
+
+  const page = await context.newPage();
+
+  // Optional app-specific login hook (for cases without saved state)
   if (config.loginFn) {
     await config.loginFn(page);
   }

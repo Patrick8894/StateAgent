@@ -1,6 +1,6 @@
 # Softlight UI State Capture Agent
 
-This repository implements an automated **UI state capture agent** designed for the Softlight Engineering Take‑Home Assignment.
+This repository implements an automated **UI state capture agent** designed for the Softlight Take‑Home Assignment.
 
 The system observes live web applications (e.g., **Linear**, **Notion**) and autonomously:
 - Understands tasks in natural language  
@@ -93,9 +93,67 @@ test/
   testStepCompletionChecker.ts
   testPlanner.ts
 
-dataset/   (auto-generated)
+scripts/
+  saveLoginState.ts
+
+auth/     (auto-generated login sessions)
+dataset/  (auto-generated)
 README.md
 ```
+
+---
+
+# 🔐 Login Setup (Recommended)
+
+Some applications (e.g., **Linear**, **Notion**, **Google**) require login before the agent can navigate their UI.  
+To keep the agent simple and robust, this project uses **pre-saved Playwright login sessions** stored under `auth/`.
+
+This avoids automating login flows and ensures smooth demos.
+
+---
+
+## 1. Save a Login Session (One-Time Per App)
+
+Use the provided script:
+
+```bash
+npx ts-node scripts/saveLoginState.ts <url>
+```
+
+Examples:
+
+```bash
+# Linear login
+npx ts-node scripts/saveLoginState.ts "https://linear.app/login"
+
+# Notion login
+npx ts-node scripts/saveLoginState.ts "https://www.notion.so/login"
+```
+
+### How it works:
+1. A visible browser opens.
+2. Log in manually.
+3. Return to the terminal and press **Enter**.
+4. A session file is saved to:
+
+```
+auth/<encoded-url>.json
+```
+
+(Example: `auth/https%3A%2F%2Flinear.app%2Flogin.json`)
+
+---
+
+## 2. Agent Automatically Loads Saved Sessions
+
+No changes required during your run.
+
+If `createBrowserAndPage` finds a matching `auth/*.json` for the `startUrl`, it automatically loads the corresponding login session.
+
+This means:
+- No login automation is needed.
+- All authenticated pages work immediately.
+- You can start tasks deep inside an app (e.g., Linear team page, Notion database URL).
 
 ---
 
@@ -108,25 +166,21 @@ export OPENAI_API_KEY=sk-....
 ```
 
 ### 1. Browse & Curate Test
-Inspect snapshot extraction + candidate generation:
 ```bash
 npx ts-node test/testBrowseAndCurate.ts
 ```
 
 ### 2. LLM Action Decision Test
-Check LLM's ability to choose the correct UI action:
 ```bash
 npx ts-node test/testLlmActionDecision.ts
 ```
 
 ### 3. Step Completion Checker Test
-Verify which snapshot completes a step:
 ```bash
 npx ts-node test/testStepCompletionChecker.ts
 ```
 
 ### 4. Planner Test
-Generate steps from a natural-language task:
 ```bash
 npx ts-node test/testPlanner.ts
 ```
@@ -174,3 +228,4 @@ Each `metadata.json` includes:
 - Dialogs  
 - Headings  
 - State detection reasons  
+

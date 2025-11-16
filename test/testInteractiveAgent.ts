@@ -1,11 +1,10 @@
 import fs from "fs";
 import path from "path";
 import {
-  BrowseConfig,
-  createBrowserAndPage,
-  getDomSnapshot,
   curateCandidateActions,
-} from "../src/browseAndCurate";
+} from "../src/curateCandidateActions";
+import { getDomSnapshot } from "../src/getDomSnapshot";
+import { createBrowserAndPage, BrowseConfig } from "../src/createBrowserAndPage";
 import {
   DomSnapshot,
   CandidateAction,
@@ -91,7 +90,6 @@ async function main() {
         screenshotsDir,
         `snapshot-${timestamp}.png`
       );
-      await page.screenshot({ path: screenshotPath, fullPage: true });
 
       console.log("\n=== DOM Snapshot ===");
       console.log("URL:", snapshot.url);

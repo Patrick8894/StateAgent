@@ -4,100 +4,105 @@ This repository implements an automated **UI state capture agent** designed for 
 
 The system observes live web applications (e.g., **Linear**, **Notion**) and autonomously:
 - Understands tasks in natural language  
-- Plans multi-step workflows  
+- Uses a **single global task loop** (no step-based planner)  
 - Navigates the actual app automatically  
-- Detects meaningful UI state transitions (even without URLs)  
+- Detects meaningful UI state transitions (including modal/dialog states without URLs)  
 - Captures screenshots + metadata into a **dataset**  
 - Uses a hybrid deterministic + LLM architecture
 
-The architecture is modular and generalizable across many apps.
+The agent is modular and generalizable across many apps.
 
 ---
 
 # 🚀 Features
 
-### ✅ Multi-step Task Planning (LLM)
-Given:  
-`app = "Linear"`  
-`taskText = "Create a new project called Softlight Demo"`  
+### ✅ Global Task-Driven Iterative Loop
+Instead of generating a multi-step plan, the agent runs a **global iterative loop** (`runTask.ts`) that:
+1. Takes the raw task text  
+2. Summarizes the current UI snapshot  
+3. Checks task completion  
+4. Curates candidate actions  
+5. Uses LLM to choose the best action  
+6. Executes it via Playwright  
+7. Detects state changes  
+8. Captures meaningful UI states  
+9. Repeats until completion or max iterations
 
-The planner outputs:  
-- Steps  
-- Goals  
-- Success signals  
-- Form values  
-- Affordances  
+This enables generalization to unseen apps or tasks with no hardcoded workflows.
 
 ### ✅ Real-time DOM Understanding
-`browseAndCurate` extracts:
+`getDomSnapshot` + `snapshotSummary` extract:
 - Headings  
 - Dialogs  
 - Clickables  
 - Input fields  
 - Structure fingerprint  
 
-…then curates executable **candidate actions**.
+These summaries drive candidate action curation and LLM reasoning.
 
-### ✅ LLM-Guided Action Selection
+### ✅ LLM‑Guided Action Selection
 `llmActionDecision` chooses:
 - Primary action  
-- Fallback action  
+- Input value (for type actions)  
 - Explanation  
 
 ### ✅ Playwright-Based Execution
-- Clicks  
-- Types  
-- Scrolls  
-- Resnapshots after each action  
+- Click  
+- Type  
+- Scroll  
+- Wait for DOM stability  
+- Resnapshot after each action  
 
-### ✅ UI State Detection (URL-independent)
+### ✅ UI State Detection (URL‑Independent)
 `stateDetector` identifies:
-- Page states  
-- Modal states  
-- Form states  
-- Success states  
-- Other layout changes  
+- Page layout changes  
+- Modal/dialog states  
+- Input field updates  
+- Success flashes  
+- Other meaningful state transitions  
 
 ### ✅ Dataset Generation
 `datasetWriter` writes:
+
 ```
-dataset/<taskId>/step-<stepId>/<index>-<stateType>/
+dataset/<taskId>/<iteration>-<stateType>/
    screenshot.png
    metadata.json
    modal.png (optional)
 ```
 
-### ✅ End‑to‑End Automation
-`runTask.ts` ties everything together into an autonomous agent.
+### ✅ End‑to‑End Global Agent Loop
+`runTask.ts` ties everything together into a unified runtime system.
 
 ---
 
-# 📂 Project Structure
+# 📂 Project Structure (Updated)
 
 ```
 src/
-  planner.ts
-  browseAndCurate.ts
-  snapshotSummary.ts
-  llmActionDecision.ts
   actionExecutor.ts
-  stateDetector.ts
-  stepCompletionChecker.ts
+  checkTaskCompletion.ts
+  createBrowserAndPage.ts
+  curateCandidateActions.ts
   datasetWriter.ts
+  getDomSnapshot.ts
+  llmActionDecision.ts
   runTask.ts
+  snapshotSummary.ts
+  stateDetector.ts
   types.ts
+  util/
+    waitForDomStable.ts
 
 test/
-  testBrowseAndCurate.ts
-  testLlmActionDecision.ts
-  testStepCompletionChecker.ts
-  testPlanner.ts
+  testInteractiveAgent.ts   # Replaces individual component tests
 
 scripts/
   saveLoginState.ts
 
-auth/     (auto-generated login sessions)
-dataset/  (auto-generated)
+auth/               (auto-generated login sessions)
+dataset/            (auto-generated)
+debug-screenshots/  (auto-generated)
 README.md
 ```
 
@@ -105,16 +110,12 @@ README.md
 
 # 🔐 Login Setup (Recommended)
 
-Some applications (e.g., **Linear**, **Notion**, **Google**) require login before the agent can navigate their UI.  
-To keep the agent simple and robust, this project uses **pre-saved Playwright login sessions** stored under `auth/`.
-
-This avoids automating login flows and ensures smooth demos.
+Some applications (e.g., **Linear**, **Notion**) require login before the agent can navigate their UI.  
+To keep things stable, this project uses **pre-saved Playwright login sessions** stored under `auth/`.
 
 ---
 
 ## 1. Save a Login Session (One-Time Per App)
-
-Use the provided script:
 
 ```bash
 npx ts-node scripts/saveLoginState.ts <url>
@@ -123,67 +124,39 @@ npx ts-node scripts/saveLoginState.ts <url>
 Examples:
 
 ```bash
-# Linear login
 npx ts-node scripts/saveLoginState.ts "https://linear.app/login"
-
-# Notion login
 npx ts-node scripts/saveLoginState.ts "https://www.notion.so/login"
 ```
 
 ### How it works:
-1. A visible browser opens.
+1. A browser opens.
 2. Log in manually.
-3. Return to the terminal and press **Enter**.
-4. A session file is saved to:
+3. Press **Enter** in the terminal.
+4. A session file is saved under:
 
 ```
-auth/<encoded-url>.json
+auth/session.json
 ```
-
-(Example: `auth/https%3A%2F%2Flinear.app%2Flogin.json`)
 
 ---
 
-## 2. Agent Automatically Loads Saved Sessions
+# 🧪 Interactive Testing
 
-No changes required during your run.
-
-If `createBrowserAndPage` finds a matching `auth/*.json` for the `startUrl`, it automatically loads the corresponding login session.
-
-This means:
-- No login automation is needed.
-- All authenticated pages work immediately.
-- You can start tasks deep inside an app (e.g., Linear team page, Notion database URL).
-
----
-
-# 🧪 Test Scripts
-
-Before running tests, set:
+Instead of individual component test files, the project now provides an **interactive, step-by-step testing CLI**:
 
 ```bash
-export OPENAI_API_KEY=sk-....
+npx ts-node test/testInteractiveAgent.ts
 ```
 
-### 1. Browse & Curate Test
-```bash
-npx ts-node test/testBrowseAndCurate.ts
-```
+This allows you to:
+- Load a login session  
+- Open the start URL  
+- Inspect curated actions  
+- Execute one action at a time  
+- View snapshots and state change detection  
+- Run the agent fully or partially  
 
-### 2. LLM Action Decision Test
-```bash
-npx ts-node test/testLlmActionDecision.ts
-```
-
-### 3. Step Completion Checker Test
-```bash
-npx ts-node test/testStepCompletionChecker.ts
-```
-
-### 4. Planner Test
-```bash
-npx ts-node test/testPlanner.ts
-```
+This is the recommended workflow for debugging and demos.
 
 ---
 
@@ -196,36 +169,49 @@ npx ts-node src/runTask.ts "Linear" "https://linear.app/YOUR_TEAM" "Create a new
 ```
 
 The agent will:
-1. Generate a step-by-step plan  
-2. Open Playwright  
-3. Autonomously navigate the app  
-4. Detect meaningful UI states  
-5. Save screenshots + metadata to `dataset/`  
-6. Print a JSON report  
+1. Load login state  
+2. Enter the global iterative loop  
+3. Summarize each UI snapshot  
+4. Check if the task is complete  
+5. Curate actions  
+6. Let the LLM decide  
+7. Execute the action  
+8. Capture meaningful UI states  
+9. Repeat until success or timeout  
 
 ---
 
 # 📦 Dataset Output Example
 
 ```
-dataset/linear_create_a_new_project/
-  step-s1/
-    0001-page/
-      screenshot.png
-      metadata.json
-    0002-modal/
-      screenshot.png
-      modal.png
-      metadata.json
-  step-s2/
-    ...
+dataset/linear_create_project/
+  0001-page/
+    screenshot.png
+    metadata.json
+  0002-modal/
+    screenshot.png
+    modal.png
+    metadata.json
+  0003-success/
+    screenshot.png
+    metadata.json
 ```
 
 Each `metadata.json` includes:
-- Task/step info  
+- Task text  
 - Action taken  
 - Snapshot fingerprint  
 - Dialogs  
 - Headings  
-- State detection reasons  
+- State change signals  
 
+---
+
+# ✅ Summary
+
+This version of the project:
+- Removes step-based planner architecture  
+- Replaces it with a **Powerful Global Iterative Task Loop**  
+- Consolidates tests into one **interactive agent debugger**  
+- Cleans up and simplifies the overall workflow  
+- Improves generalization across arbitrary apps and tasks  

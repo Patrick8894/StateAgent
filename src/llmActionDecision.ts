@@ -67,17 +67,12 @@ Candidates:
   - index: integer index into the provided candidates list (0-based)
   - description: human-friendly description, including element text/label if present.
 
-Inputs note:
-- Some inputs may be rich contenteditable fields or standard inputs (textareas, inputs, selects).
-- An input candidate can also represent a boolean control such as a checkbox.
-- To indicate toggling a checkbox, include the single character "X" (capital X) as inputValue in your JSON response. Treat "X" as the toggle command for checkbox-like inputs.
-
 Executed actions:
 - You are also provided with a list of past executed actions (executedActions).
 - Each entry describes a previously attempted action and its result (success/failure and any short notes).
 - Use this history to avoid repeating actions that already failed, to prefer actions that are complementary, and to reason about what should be tried next.
 - If a previously attempted action indicates a transient failure, you may still choose it as primary but explain why retrying is reasonable.
-- Noted that the value in a TYPE action in executedActions is the text that was typed (or "X" if it was a checkbox toggle).
+- Noted that the value in a TYPE action in executedActions is the text that was typed.
 
 You MUST return a JSON object with this exact shape:
 
@@ -91,7 +86,7 @@ You MUST return a JSON object with this exact shape:
 Rules:
 - primaryIndex MUST be a valid index from the given candidates.
 - fallbackIndex must be either null or another valid index (different from primaryIndex).
-- If the candidate at primaryIndex is a TYPE candidate, you MUST include a non-null string in inputValue with the text to type (or "X" for checkbox toggle).
+- If the candidate at primaryIndex is a TYPE candidate, you MUST include a non-null string in inputValue with the text to type.
 - If the candidate at primaryIndex is NOT a TYPE candidate, inputValue should be null.
 - Use the page summary (headings, dialogs, inputs) and the executedActions history to understand context and disambiguate.
 - Avoid obviously destructive or unrelated actions.
@@ -259,8 +254,6 @@ export async function decideActionWithLLM(
   const primaryIndex = topCandidateOrigIndices[primaryModelIndex];
   const fallbackIndex =
     fallbackModelIndex !== null ? topCandidateOrigIndices[fallbackModelIndex] : null;
-
-  
 
   return {
     primaryIndex,

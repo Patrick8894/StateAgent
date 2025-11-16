@@ -2,7 +2,7 @@
 
 import { Page, ElementHandle } from "playwright";
 import { CandidateAction, DomSnapshot } from "./types";
-import { getDomSnapshot } from "./browseAndCurate";
+import { getDomSnapshot } from "./getDomSnapshot";
 
 /**
  * Configuration for how we execute actions.
@@ -40,16 +40,6 @@ export interface ExecutionResult {
 
   /** Snapshot of the page after the action (if we got that far). */
   newSnapshot?: DomSnapshot;
-}
-
-/**
- * Internal helper to parse an index from an elementId like "c0", "i3", etc.
- */
-function parseElementIndex(elementId: string): number | null {
-  const match = elementId.match(/^[a-zA-Z]+(\d+)$/);
-  if (!match) return null;
-  const idx = Number(match[1]);
-  return Number.isFinite(idx) ? idx : null;
 }
 
 /**

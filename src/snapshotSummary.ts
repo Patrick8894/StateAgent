@@ -100,7 +100,7 @@ export function summarizeSnapshot(snapshot: DomSnapshot): SnapshotSummary {
     minLength: 2,
   });
 
-  // 4) Inputs: small structural info for step completion + action selection
+  // 4) Inputs: small structural info only
   const inputSummaries = inputs.slice(0, 50).map((input) => ({
     id: input.id,
     label: input.label ?? null,

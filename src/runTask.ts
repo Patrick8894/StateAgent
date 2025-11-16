@@ -2,10 +2,10 @@ import { Browser, Page, BrowserContext } from "playwright";
 import fs from "fs";
 import path from "path";
 import {
-  createBrowserAndPage,
-  getDomSnapshot,
   curateCandidateActions,
-} from "./browseAndCurate";
+} from "./curateCandidateActions";
+import { getDomSnapshot } from "./getDomSnapshot";
+import { createBrowserAndPage } from "./createBrowserAndPage";
 
 import {
   summarizeSnapshot,
@@ -96,6 +96,19 @@ export async function runTask(
     let snapshot = await getDomSnapshot(page);
 
     let executedActions: CandidateAction[] = [];
+
+    await writeStateToDataset({
+          taskId,
+          action: null,
+          snapshot: snapshot,
+          change: null,
+          page,
+          config: {
+            baseDir: config.datasetDir,
+            debug: config.debug,
+            saveModalCrop: true,
+          },
+        });
 
     for (let iter = 1; iter <= config.maxIterations; iter++) {
       console.log(
@@ -219,7 +232,6 @@ export async function runTask(
       if (shouldCaptureState(change)) {
         await writeStateToDataset({
           taskId,
-          planStep: { stepId: `iter${iter}`, goal: taskText, successSignals: [], affordances: [] },
           action: candidates.actions[decision.primaryIndex],
           snapshot: newSnapshot,
           change,

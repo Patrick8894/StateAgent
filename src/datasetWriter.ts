@@ -1,12 +1,9 @@
-// src/datasetWriter.ts
-
 import fs from "fs";
 import path from "path";
 import { Page } from "playwright";
 import {
   DomSnapshot,
   CandidateAction,
-  PlanStepContext,
 } from "./types";
 import { StateChangeResult } from "./stateDetector";
 
@@ -54,10 +51,9 @@ function getNextStateDir(base: string, stateType: string): string {
 
 export interface WriteStateParams {
   taskId: string;               // e.g. "linear_create_project"
-  planStep: PlanStepContext;    // stepId + goal
   action: CandidateAction | null; // action leading to this state
   snapshot: DomSnapshot;        // current snapshot
-  change: StateChangeResult;    // from stateDetector
+  change: StateChangeResult | null;    // from stateDetector
   page: Page;                   // for taking screenshot
   config?: DatasetWriterConfig;
 }
@@ -68,21 +64,18 @@ export interface WriteStateParams {
  * - Writes screenshot + metadata.json
  */
 export async function writeStateToDataset(params: WriteStateParams) {
-  const { taskId, planStep, action, snapshot, change, page } = params;
+  const { taskId, action, snapshot, change, page } = params;
   const config = params.config ?? {};
   const baseDir = config.baseDir ?? "dataset";
 
   // Directory structure:
   //
-  // dataset/<taskId>/step-<stepId>/<stateIndex>-<stateType>/
+  // dataset/<taskId>/<stateIndex>-<stateType>/
   //
   const taskDir = path.join(baseDir, taskId);
   ensureDir(taskDir);
 
-  const stepDir = path.join(taskDir, `step-${planStep.stepId}`);
-  ensureDir(stepDir);
-
-  const stateDir = getNextStateDir(stepDir, change.stateType);
+  const stateDir = getNextStateDir(taskDir, change?.stateType ? change.stateType : "initial");
   ensureDir(stateDir);
 
   // Screenshot path
@@ -114,13 +107,6 @@ export async function writeStateToDataset(params: WriteStateParams) {
   const metadata = {
     timestamp: new Date().toISOString(),
     taskId,
-    step: {
-      id: planStep.stepId,
-      goal: planStep.goal,
-      successSignals: planStep.successSignals,
-      affordances: planStep.affordances,
-      formValues: planStep.formValues ?? null,
-    },
     action: action
       ? {
           kind: action.kind,
@@ -139,9 +125,12 @@ export async function writeStateToDataset(params: WriteStateParams) {
         text: d.text,
         bbox: d.bbox,
       })),
+      clickables: snapshot.clickables,
+      inputs: snapshot.inputs,
       structureFingerprint: snapshot.structureFingerprint,
     },
-    state: {
+    state: change
+      ? {
       isNewState: change.isNewState,
       stateType: change.stateType,
       reasons: change.reasons,
@@ -150,7 +139,8 @@ export async function writeStateToDataset(params: WriteStateParams) {
       inputCountDelta: change.inputCountDelta,
       prevFingerprint: change.prevFingerprint,
       currFingerprint: change.currFingerprint,
-    },
+    }
+      : null,
     screenshotPath,
     modalCropPath,
   };

@@ -1,6 +1,6 @@
 // src/actionExecutor.ts
 
-import { Page } from "playwright";
+import { Page, ElementHandle } from "playwright";
 import { CandidateAction, DomSnapshot } from "./types";
 import { getDomSnapshot } from "./browseAndCurate";
 
@@ -62,194 +62,42 @@ function parseElementIndex(elementId: string): number | null {
  * for the MVP, it's usually good enough if we execute shortly after snapshot.
  */
 async function executeClick(
-  page: Page,
-  action: Extract<CandidateAction, { kind: "click" }>,
-  config: ActionExecutorConfig
-): Promise<void> {
-  const index = parseElementIndex(action.elementId);
-  if (index === null) {
-    throw new Error(`Invalid elementId for click: "${action.elementId}"`);
-  }
-
-  const timeoutMs = config.actionTimeoutMs ?? 3000;
-
-  // Rebuild the *same* clickable list used in curateCandidateActions and
-  // return the element at the given index.
-  const handle = await page.evaluateHandle((idx: number) => {
-    type BBox = [number, number, number, number];
-
-    const normalizeText = (t: string | null | undefined) =>
-      (t || "").replace(/\s+/g, " ").trim();
-
-    const isVisible = (el: Element) => {
-      const rect = (el as HTMLElement).getBoundingClientRect();
-      const style = window.getComputedStyle(el as HTMLElement);
-      if (
-        style.visibility === "hidden" ||
-        style.display === "none" ||
-        rect.width === 0 ||
-        rect.height === 0
-      ) {
-        return false;
-      }
-      return true;
-    };
-
-    const overlaySelector =
-      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]';
-
-    const overlays = Array.from(
-      document.querySelectorAll<HTMLElement>(overlaySelector)
-    );
-
-    const active = document.activeElement as HTMLElement | null;
-    let activeOverlay: HTMLElement | null = null;
-    if (active) {
-      activeOverlay = active.closest(
-        'dialog[open], [role="dialog"], [role="menu"], [role="listbox"]'
-      ) as HTMLElement | null;
-    }
-
-    const scopeRoots: HTMLElement[] = [];
-
-    if (activeOverlay) {
-      scopeRoots.push(activeOverlay);
-    } else if (overlays.length) {
-      // fallback: last overlay in DOM (likely the top-most)
-      scopeRoots.push(overlays[overlays.length - 1]);
-    } else {
-      // no overlays at all → whole document is the scope
-      scopeRoots.push(document.body as HTMLElement);
-    }
-
-    // Also include ARIA-controlled popups from triggers inside the scope
-    const popupRoots: HTMLElement[] = [];
-    for (const root of scopeRoots) {
-      const triggers = Array.from(
-        root.querySelectorAll<HTMLElement>("[aria-controls], [aria-haspopup]")
+   page: Page,
+   action: Extract<CandidateAction, { kind: "click" }>,
+   elementHandle: ElementHandle<HTMLElement>,
+   config: ActionExecutorConfig
+ ): Promise<void> {
+   if (!elementHandle) {
+     throw new Error(`executeClick: missing ElementHandle for ${action.elementId}`);
+   }
+ 
+   const timeoutMs = config.actionTimeoutMs ?? 3000;
+ 
+   if (config.debug) {
+    try {
+      const tag = await elementHandle.evaluate((el) => (el.tagName || "").toLowerCase());
+      const text = await elementHandle.evaluate((el) => (el.innerText || "").trim());
+      const attrs = await elementHandle.evaluate((el) =>
+        Array.from(el.attributes).map((a) => `${a.name}="${a.value}"`)
       );
-      for (const trigger of triggers) {
-        const controlsId = trigger.getAttribute("aria-controls");
-        if (!controlsId) continue;
-        const popup = document.getElementById(controlsId) as HTMLElement | null;
-        if (popup) {
-          popupRoots.push(popup);
-        }
-      }
-    }
+      console.log(
+        `[ActionExecutor] CLICK on elementId=${action.elementId}\n` +
+          `  - tag: <${tag}>\n` +
+          `  - text: "${text}"\n` +
+          `  - attrs: ${attrs.join(" ")}`
+      );
+     } catch (e) {
+       if (config.debug) console.warn("[ActionExecutor] debug serialize element failed", e);
+     }
+   }
 
-    const allRoots = Array.from(new Set([...scopeRoots, ...popupRoots]));
-
-    const clickableSelector =
-      'button, [role="button"], a[href], [role="menuitem"], [role="link"], [role="tab"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
-
-    const elementsSet = new Set<HTMLElement>();
-    for (const root of allRoots) {
-      root
-        .querySelectorAll<HTMLElement>(clickableSelector)
-        .forEach((el) => elementsSet.add(el));
-    }
-
-    type Clickable = {
-      element: HTMLElement;
-      text: string;
-      ariaLabel: string | null;
-      title: string | null;
-      href: string | null;
-      bbox: BBox;
-    };
-
-    const clickablesArr: Clickable[] = [];
-
-    for (const el of elementsSet) {
-      const htmlEl = el as HTMLElement;
-      const rect = htmlEl.getBoundingClientRect();
-      const visible = isVisible(htmlEl);
-      const text = normalizeText(htmlEl.innerText || htmlEl.textContent || "");
-      const ariaLabel = normalizeText(htmlEl.getAttribute("aria-label"));
-      const title = normalizeText(htmlEl.getAttribute("title"));
-      const href = (htmlEl as HTMLAnchorElement).href || null;
-      const role = htmlEl.getAttribute("role");
-      const tag = htmlEl.tagName.toLowerCase();
-
-      if (!visible) continue;
-      if (!text && !ariaLabel && !title && !href) continue;
-
-      const isButtonLike =
-        tag === "button" ||
-        tag === "a" ||
-        role === "button" ||
-        role === "menuitem" ||
-        role === "tab" ||
-        role === "treeitem" ||
-        role === "link";
-
-      if (!isButtonLike && text.length > 120) {
-        continue;
-      }
-
-      clickablesArr.push({
-        element: htmlEl,
-        text,
-        ariaLabel,
-        title,
-        href,
-        bbox: [
-          Math.round(rect.x),
-          Math.round(rect.y),
-          Math.round(rect.width),
-          Math.round(rect.height),
-        ],
-      });
-    }
-
-    // Deduplicate like curateCandidateActions (by text+ariaLabel+title+href+bbox)
-    const deduped: HTMLElement[] = [];
-    const seen = new Set<string>();
-    for (const c of clickablesArr) {
-      const key = [
-        c.text,
-        c.ariaLabel,
-        c.title,
-        c.href,
-        c.bbox.join(","),
-      ].join("|");
-      if (seen.has(key)) continue;
-      seen.add(key);
-      deduped.push(c.element);
-    }
-
-    return deduped[idx] ?? null;
-  }, index);
-
-  const element = handle.asElement();
-  if (config.debug) {
-    const tag = await element.evaluate(el => el.tagName);
-    const text = await element.evaluate(el => el.innerText);
-    const attrs = await element.evaluate(el =>
-      Array.from(el.attributes).map(a => `${a.name}="${a.value}"`)
-    );
-
-    console.log(
-      `[ActionExecutor] CLICK on elementId=${action.elementId} (index=${index})\n` +
-      `  - tag: <${tag.toLowerCase()}>\n` +
-      `  - text: "${text?.trim()}"\n` +
-      `  - attrs: ${attrs.join(" ")}`
-    );
-  }
-  /// Try a normal click first, then fall back
   try {
-    await element.click({ timeout: timeoutMs });
+    await elementHandle.click({ timeout: timeoutMs } as any);
   } catch (err: any) {
     if (config.debug) {
-      console.warn(
-        `[ActionExecutor] Normal click failed, falling back to force click:`,
-        err?.message
-      );
+      console.warn(`[ActionExecutor] Normal click failed, falling back to force click:`, err?.message);
     }
-
-    // Fallback: bypass actionability checks
-    await element.click({ timeout: timeoutMs, force: true });
+    await elementHandle.click({ timeout: timeoutMs, force: true } as any);
   }
 }
 
@@ -261,35 +109,43 @@ async function executeClick(
  * to how getDomSnapshot enumerates inputs.
  */
 async function executeType(
-  page: Page,
-  action: Extract<CandidateAction, { kind: "type" }>,
-  config: ActionExecutorConfig
-): Promise<void> {
-  const index = parseElementIndex(action.elementId);
-  if (index === null) {
-    throw new Error(`Invalid elementId for type: "${action.elementId}"`);
+   page: Page,
+   action: Extract<CandidateAction, { kind: "type" }>,
+   elementHandle: ElementHandle<HTMLElement>,
+   inputValue: string | undefined,
+   config: ActionExecutorConfig
+ ): Promise<void> {
+  if (!elementHandle) {
+    throw new Error(`executeType: missing ElementHandle for ${action.elementId}`);
   }
-
-  const inputSelector = "input, textarea, select";
-
-  const locator = page.locator(inputSelector).nth(index);
 
   if (config.debug) {
-    console.log(
-      `[ActionExecutor] TYPE into elementId=${action.elementId} (index=${index}) value="${action.value}"`
-    );
+    console.log(`[ActionExecutor] TYPE into elementId=${action.elementId} value="${inputValue}"`);
   }
 
-  await locator.waitFor({
-    state: "visible",
-    timeout: config.actionTimeoutMs ?? 5000,
-  });
+  // Wait for the element to be attached/visible by attempting a simple evaluate
+  try {
+    await elementHandle.evaluate((el) => {
+      // no-op to ensure element is still present
+      return el.tagName;
+    });
+  } catch {
+    throw new Error(`executeType: element for ${action.elementId} is not available`);
+  }
 
-  // Click to focus, then fill
-  await locator.click({ timeout: config.actionTimeoutMs ?? 5000 });
-  await locator.fill(action.value, {
-    timeout: config.actionTimeoutMs ?? 5000,
-  });
+  // Prefer ElementHandle.fill if available, otherwise focus + keyboard.type
+  const timeoutMs = config.actionTimeoutMs ?? 3000;
+  try {
+    if (typeof (elementHandle as any).fill === "function") {
+      await (elementHandle as any).fill(inputValue, { timeout: timeoutMs });
+    } else {
+      await elementHandle.click({ timeout: timeoutMs } as any);
+      await elementHandle.focus();
+      await page.keyboard.type(inputValue);
+    }
+  } catch (err: any) {
+    throw new Error(`executeType: failed to input value: ${err?.message ?? String(err)}`);
+  }
 }
 
 /**
@@ -325,19 +181,23 @@ async function executeScroll(
  * - Waits briefly for network/DOM to settle.
  * - Returns an ExecutionResult including the new snapshot (if successful).
  */
-export async function executeActionAndResnapshot(
-  page: Page,
-  action: CandidateAction,
-  config: ActionExecutorConfig = {}
-): Promise<ExecutionResult> {
+ export async function executeActionAndResnapshot(
+   page: Page,
+   action: CandidateAction,
+   elementHandle?: ElementHandle<HTMLElement>,
+   inputValue?: string,
+   config: ActionExecutorConfig = {}
+ ): Promise<ExecutionResult> {
   try {
     // 1) Perform the action
     switch (action.kind) {
       case "click":
-        await executeClick(page, action, config);
+        if (!elementHandle) throw new Error("executeActionAndResnapshot: missing ElementHandle for click");
+        await executeClick(page, action, elementHandle, config);
         break;
       case "type":
-        await executeType(page, action, config);
+        if (!elementHandle) throw new Error("executeActionAndResnapshot: missing ElementHandle for type");
+        await executeType(page, action, elementHandle, inputValue, config);
         break;
       case "scroll":
         await executeScroll(page, action, config);
@@ -392,15 +252,19 @@ export async function executeActionAndResnapshot(
 export async function executeActionOnly(
   page: Page,
   action: CandidateAction,
+  elementHandle?: ElementHandle<HTMLElement>,
+  inputValue?: string,
   config: ActionExecutorConfig = {}
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     switch (action.kind) {
       case "click":
-        await executeClick(page, action, config);
+        if (!elementHandle) throw new Error("executeActionOnly: missing ElementHandle for click");
+        await executeClick(page, action, elementHandle, config);
         break;
       case "type":
-        await executeType(page, action, config);
+        if (!elementHandle) throw new Error("executeActionOnly: missing ElementHandle for type");
+        await executeType(page, action, elementHandle, inputValue, config);
         break;
       case "scroll":
         await executeScroll(page, action, config);

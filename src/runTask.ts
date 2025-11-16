@@ -29,6 +29,7 @@ import { writeStateToDataset } from "./datasetWriter";
 import {
   checkTaskCompletion,
 } from "./checkTaskCompletion";
+import { CandidateAction } from "./types";
 
 interface RunConfig {
   maxIterations: number;
@@ -94,6 +95,8 @@ export async function runTask(
 
     let snapshot = await getDomSnapshot(page);
 
+    let executedActions: CandidateAction[] = [];
+
     for (let iter = 1; iter <= config.maxIterations; iter++) {
       console.log(
         `\n=============================\n` +
@@ -108,10 +111,10 @@ export async function runTask(
         console.log(snapshotSummaryToText(summary));
       }
 
-      const screenshotBuffer = await page.screenshot({
+      let screenshotBuffer = await page.screenshot({
         fullPage: true,
       });
-      const screenshotBase64 = screenshotBuffer.toString("base64");
+      let screenshotBase64 = screenshotBuffer.toString("base64");
 
       // 2. Check task completion
       const completion = await checkTaskCompletion(taskText, summary, screenshotBase64,{
@@ -137,7 +140,7 @@ export async function runTask(
       // 3. Curate candidates
       const candidates = await curateCandidateActions(taskText, page);
 
-      if (!candidates.length) {
+      if (!candidates.actions.length) {
         console.warn("No candidate actions found. Ending early.");
         return {
           app,
@@ -151,8 +154,13 @@ export async function runTask(
 
       if (config.debug) {
         console.log("\n[Candidates]");
-        candidates.forEach((c, idx) => {
+        candidates.actions.forEach((c, idx) => {
           console.log(`  ${idx}.`, c);
+        });
+
+        console.log("\nExecuted Actions So Far:");
+        executedActions.forEach((a, idx) => {
+          console.log(`  ${idx}.`, a);
         });
       }
 
@@ -160,7 +168,8 @@ export async function runTask(
       const decision = await decideActionWithLLM(
         taskText,          // global task goal
         summary,
-        candidates,
+        candidates.actions,
+        executedActions,
         {
           model: config.model,
           maxCandidatesInPrompt: 100,
@@ -181,7 +190,9 @@ export async function runTask(
       // 5. Execute action
       const exec = await executeActionAndResnapshot(
         page,
-        decision.primary,
+        candidates.actions[decision.primaryIndex],
+        candidates.elements[decision.primaryIndex],
+        decision.inputValue ?? undefined,
         executorCfg
       );
 
@@ -189,6 +200,13 @@ export async function runTask(
         console.warn("Execution failed:", exec.error);
         continue;
       }
+
+      // Use a local variable and a type assertion to set the input value on typed actions
+      const chosenAction = candidates.actions[decision.primaryIndex];
+      if (chosenAction.kind === "type") {
+        (chosenAction as any).value = decision.inputValue ?? "";
+      }
+      executedActions.push(chosenAction);
 
       const newSnapshot = exec.newSnapshot!;
       const change = detectStateChange(snapshot, newSnapshot);
@@ -202,7 +220,7 @@ export async function runTask(
         await writeStateToDataset({
           taskId,
           planStep: { stepId: `iter${iter}`, goal: taskText, successSignals: [], affordances: [] },
-          action: decision.primary,
+          action: candidates.actions[decision.primaryIndex],
           snapshot: newSnapshot,
           change,
           page,

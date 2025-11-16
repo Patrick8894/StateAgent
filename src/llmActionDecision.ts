@@ -3,7 +3,6 @@ import {
   SnapshotSummary,
   CandidateAction,
 } from "./types";
-import { snapshotSummaryToText } from "./snapshotSummary";
 import "dotenv/config";
 
 /**
@@ -22,13 +21,14 @@ export interface LlmActionDecisionConfig {
 
 /**
  * Output structure from the decision module:
- * - primary: the action we will execute
- * - fallback: optional second-best choice
+ * - primaryIndex: index into the original candidates array (0-based)
+ * - fallbackIndex: optional second-best index (0-based) or null
  * - explanation: short natural-language reasoning from the model
  */
 export interface ChosenAction {
-  primary: CandidateAction;
-  fallback?: CandidateAction;
+  primaryIndex: number;
+  fallbackIndex?: number | null;
+  inputValue?: string | null;
   explanation: string;
 }
 
@@ -67,18 +67,33 @@ Candidates:
   - index: integer index into the provided candidates list (0-based)
   - description: human-friendly description, including element text/label if present.
 
+Inputs note:
+- Some inputs may be rich contenteditable fields or standard inputs (textareas, inputs, selects).
+- An input candidate can also represent a boolean control such as a checkbox.
+- To indicate toggling a checkbox, include the single character "X" (capital X) as inputValue in your JSON response. Treat "X" as the toggle command for checkbox-like inputs.
+
+Executed actions:
+- You are also provided with a list of past executed actions (executedActions).
+- Each entry describes a previously attempted action and its result (success/failure and any short notes).
+- Use this history to avoid repeating actions that already failed, to prefer actions that are complementary, and to reason about what should be tried next.
+- If a previously attempted action indicates a transient failure, you may still choose it as primary but explain why retrying is reasonable.
+- Noted that the value in a TYPE action in executedActions is the text that was typed (or "X" if it was a checkbox toggle).
+
 You MUST return a JSON object with this exact shape:
 
 {
   "primaryIndex": number,         // required, 0-based index into the provided candidates
   "fallbackIndex": number | null, // optional, may be null
+  "inputValue": string | null,    // If the selected primary action is a TYPE candidate, you MUST include this string with the text to type (or "X" to toggle a checkbox). Otherwise it may be null.
   "explanation": string           // short explanation of why you chose these actions
 }
 
 Rules:
 - primaryIndex MUST be a valid index from the given candidates.
 - fallbackIndex must be either null or another valid index (different from primaryIndex).
-- Use the page summary (headings, dialogs, inputs) to understand context and disambiguate.
+- If the candidate at primaryIndex is a TYPE candidate, you MUST include a non-null string in inputValue with the text to type (or "X" for checkbox toggle).
+- If the candidate at primaryIndex is NOT a TYPE candidate, inputValue should be null.
+- Use the page summary (headings, dialogs, inputs) and the executedActions history to understand context and disambiguate.
 - Avoid obviously destructive or unrelated actions.
 - Do NOT include any extra top-level fields.
 - Do NOT output comments or text outside the JSON object.
@@ -91,18 +106,22 @@ Rules:
 function buildModelCandidates(
   candidates: CandidateAction[],
   max: number
-): { modelCandidates: ModelCandidate[]; topCandidates: CandidateAction[] } {
-  const sorted = [...candidates].sort((a, b) => b.score - a.score);
-  const topCandidates = sorted.slice(0, max);
+): {
+  modelCandidates: ModelCandidate[];
+  topCandidates: CandidateAction[];
+  topCandidateOrigIndices: number[];
+} {
+  const topCandidates = candidates.slice(0, max);
+  const topCandidateOrigIndices = topCandidates.map((_, i) => i);
 
   const modelCandidates: ModelCandidate[] = topCandidates.map((c, idx) => {
     let description = "";
     if (c.kind === "click") {
-      description = `CLICK: "${c.elementText || "unknown element"}" (score=${c.score})`;
+      description = `CLICK: "${c.elementText || "unknown element"}"`;
     } else if (c.kind === "type") {
-      description = `TYPE: value="${c.value}" into field "${c.fieldLabel || c.elementId}" (score=${c.score})`;
+      description = `TYPE: value="${c.value}" into field with fieldLabel="${c.fieldLabel || "unknown"}" or ariaLabel="${c.ariaLabel || "unknown"}"`;
     } else if (c.kind === "scroll") {
-      description = `SCROLL: ${c.direction} by ${c.pixels}px (score=${c.score})`;
+      description = `SCROLL: ${c.direction} by ${c.pixels}px`;
     }
 
     return {
@@ -111,20 +130,7 @@ function buildModelCandidates(
     };
   });
 
-  return { modelCandidates, topCandidates };
-}
-
-/**
- * Apply the model's index choice back onto the original CandidateAction array.
- * We sorted/truncated candidates before sending them, so we must map back.
- */
-function mapModelIndexToCandidate(
-  sortedTruncated: CandidateAction[],
-  modelIndex: number | null | undefined
-): CandidateAction | undefined {
-  if (modelIndex === null || modelIndex === undefined) return undefined;
-  if (modelIndex < 0 || modelIndex >= sortedTruncated.length) return undefined;
-  return sortedTruncated[modelIndex];
+  return { modelCandidates, topCandidates, topCandidateOrigIndices };
 }
 
 /**
@@ -142,6 +148,7 @@ export async function decideActionWithLLM(
   taskGoal: string,
   snapshotSummary: SnapshotSummary,
   candidates: CandidateAction[],
+  executedActions: CandidateAction[],
   config: LlmActionDecisionConfig = {}
 ): Promise<ChosenAction> {
   if (!candidates.length) {
@@ -151,11 +158,11 @@ export async function decideActionWithLLM(
   const model = config.model ?? "gpt-4.1";
   const maxCandidatesInPrompt = config.maxCandidatesInPrompt ?? 100;
 
-  // 2) Sort & truncate candidates by score; prepare model-facing descriptions
-  const { modelCandidates, topCandidates } = buildModelCandidates(
-    candidates,
-    maxCandidatesInPrompt
-  );
+  const {
+    modelCandidates,
+    topCandidates,
+    topCandidateOrigIndices,
+  } = buildModelCandidates(candidates, maxCandidatesInPrompt);
 
   const client = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
@@ -173,6 +180,7 @@ export async function decideActionWithLLM(
       inputs: snapshotSummary.inputs,
     },
     candidates: modelCandidates,
+    executedActions: executedActions,
   };
 
   const completion = await client.chat.completions.create({
@@ -205,36 +213,59 @@ export async function decideActionWithLLM(
     );
   }
 
-  const primaryIndex: number = parsed.primaryIndex;
-  const fallbackIndex: number | null =
-    parsed.fallbackIndex === null || parsed.fallbackIndex === undefined
-      ? null
-      : parsed.fallbackIndex;
+  // modelIndex refers to index into the truncated topCandidates array (0-based)
+  let primaryModelIndex: number | null =
+    typeof parsed.primaryIndex === "number" ? parsed.primaryIndex : null;
+  let fallbackModelIndex: number | null =
+    typeof parsed.fallbackIndex === "number" ? parsed.fallbackIndex : null;
+  let inputValue: string | null =
+    typeof parsed.inputValue === "string" ? parsed.inputValue : null;
+
   const explanation: string =
     typeof parsed.explanation === "string"
       ? parsed.explanation
       : "No explanation provided by model.";
 
-  // Map back to actual CandidateAction objects
-  let primary = mapModelIndexToCandidate(topCandidates, primaryIndex);
-  let fallback =
-    fallbackIndex !== null
-      ? mapModelIndexToCandidate(topCandidates, fallbackIndex)
-      : undefined;
-
-  // If model gave an invalid primary index, fall back to deterministic best
-  if (!primary) {
-    primary = topCandidates[0];
+  // Boundary checks: ensure model indices are within topCandidates range
+  const topCount = topCandidates.length;
+  if (topCount === 0) {
+    throw new Error("decideActionWithLLM: no top candidates available");
   }
 
-  // Ensure fallback is different from primary; if not, drop it
-  if (fallback && fallback === primary) {
-    fallback = undefined;
+  if (
+    primaryModelIndex === null ||
+    primaryModelIndex === undefined ||
+    primaryModelIndex < 0 ||
+    primaryModelIndex >= topCount
+  ) {
+    // fallback to deterministic first candidate in topCandidates
+    primaryModelIndex = 0;
   }
+
+  if (
+    fallbackModelIndex !== null &&
+    (fallbackModelIndex < 0 || fallbackModelIndex >= topCount)
+  ) {
+    // invalid fallback → drop it
+    fallbackModelIndex = null;
+  }
+
+  // Ensure fallback different from primary
+  if (fallbackModelIndex !== null && fallbackModelIndex === primaryModelIndex) {
+    fallbackModelIndex = null;
+  }
+
+  // Map model indices back to original candidates' indices
+  const primaryIndex = topCandidateOrigIndices[primaryModelIndex];
+  const fallbackIndex =
+    fallbackModelIndex !== null ? topCandidateOrigIndices[fallbackModelIndex] : null;
+
+  
 
   return {
-    primary,
-    fallback,
+    primaryIndex,
+    fallbackIndex,
+    inputValue,
     explanation,
   };
 }

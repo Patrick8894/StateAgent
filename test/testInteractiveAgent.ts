@@ -23,10 +23,13 @@ import {
   executeActionAndResnapshot,
   ActionExecutorConfig,
 } from "../src/actionExecutor";
+import { ElementHandle } from "playwright";
 
 async function main() {
-  const startUrl = "https://www.notion.so";
-  const taskGoal = "Add a new page"; // tweak as needed
+  // const startUrl = "https://www.notion.so";
+  // const taskGoal = "Change the appearance of notion to night mode"; // tweak as needed
+  const startUrl = "https://linear.app";
+  const taskGoal = "Update the notification settings so that we receive alerts whenever an active issue is added or when an issue is marked as canceled or completed."; // tweak as needed
 
   console.log("Running interactive agent lab on:", startUrl);
   console.log("Task goal:", taskGoal);
@@ -62,8 +65,9 @@ async function main() {
 
   let busy = false;
   let latestSnapshot: DomSnapshot | null = null;
-  let latestCandidates: CandidateAction[] = [];
+  let latestCandidates: {actions: CandidateAction[]; elements: ElementHandle<HTMLElement>[]} = { actions: [], elements: [] };
   let lastDecision: ChosenAction | null = null;
+  let executedActions: CandidateAction[] = [];
 
   async function handleSnapshot() {
     if (busy) {
@@ -78,7 +82,7 @@ async function main() {
       const snapshot: DomSnapshot = await getDomSnapshot(page);
       latestSnapshot = snapshot;
 
-      const candidates: CandidateAction[] = await curateCandidateActions(taskGoal, page);
+      const candidates = await curateCandidateActions(taskGoal, page);
       latestCandidates = candidates;
       lastDecision = null; // invalidate previous decision since state changed
 
@@ -99,21 +103,21 @@ async function main() {
       console.log("Screenshot saved at:", screenshotPath);
 
       console.log("\n=== Curated Candidate Actions ===");
-      if (!candidates.length) {
+      if (!candidates.actions.length) {
         console.log("(no candidates)");
       } else {
-        for (const c of candidates) {
+        for (const c of candidates.actions) {
           if (c.kind === "click") {
             console.log(
-              `• CLICK  → score=${c.score} | text="${c.elementText}" | reason=${c.reason}`
+              `• CLICK  → text="${c.elementText}" | reason=${c.reason}`
             );
           } else if (c.kind === "type") {
             console.log(
-              `• TYPE   → score=${c.score} | value="${c.value}" into "${c.fieldLabel || c.elementId}" | reason=${c.reason}`
+              `• TYPE   → value="${c.value}" into field with fieldLabel="${c.fieldLabel || "unknown"}" or ariaLabel="${c.ariaLabel || "unknown"}" | reason=${c.reason}`
             );
           } else if (c.kind === "scroll") {
             console.log(
-              `• SCROLL → score=${c.score} | direction=${c.direction} ${c.pixels}px | reason=${c.reason}`
+              `• SCROLL → direction=${c.direction} ${c.pixels}px | reason=${c.reason}`
             );
           }
         }
@@ -195,11 +199,11 @@ async function main() {
       console.log(summaryText);
 
       const candidates =
-        latestCandidates.length > 0
+        latestCandidates.actions.length > 0
           ? latestCandidates
           : await curateCandidateActions(taskGoal, page);
 
-      if (!candidates.length) {
+      if (!candidates.actions.length) {
         console.log("[info] No candidates available. Press 's' to re-snapshot.");
         return;
       }
@@ -208,11 +212,16 @@ async function main() {
       // candidates.forEach((c, idx) => {
       //   console.log(`  ${idx}.`, c);
       // });
+      console.log("\nExecuted Actions So Far:");
+      executedActions.forEach((a, idx) => {
+        console.log(`  ${idx}.`, a);
+      });
 
       const decision = await decideActionWithLLM(
         taskGoal,
         summary,
-        candidates,
+        candidates.actions,
+        executedActions,
         {
           model: "gpt-4.1",
           maxCandidatesInPrompt: 40,
@@ -222,8 +231,9 @@ async function main() {
       lastDecision = decision;
 
       console.log("\n=== LLM Decision ===");
-      console.log("Primary action:", decision.primary);
-      console.log("Fallback action:", decision.fallback ?? "(none)");
+      console.log("Primary action:", candidates.actions[decision.primaryIndex]);
+      console.log("Fallback action:", candidates.actions[decision.fallbackIndex]);
+      console.log("Input value:", decision.inputValue ?? "(none)");
       console.log("Explanation:", decision.explanation);
       console.log(
         "\n[info] Press 'e' to EXECUTE the primary action, 's' to re-snapshot, or 'd' again to refresh the decision.\n"
@@ -261,7 +271,9 @@ async function main() {
 
       const execResult = await executeActionAndResnapshot(
         page,
-        lastDecision.primary,
+        latestCandidates.actions[lastDecision.primaryIndex],
+        latestCandidates.elements[lastDecision.primaryIndex],
+        lastDecision.inputValue ?? undefined,
         executorCfg
       );
 
@@ -279,6 +291,14 @@ async function main() {
       latestSnapshot = newSnapshot;
       // Refresh candidates after the new state
       latestCandidates = await curateCandidateActions(taskGoal, page);
+
+      if (lastDecision) {
+        const chosenAction = latestCandidates.actions[lastDecision.primaryIndex];
+        if (chosenAction.kind === "type") {
+          (chosenAction as any).value = lastDecision.inputValue ?? "";
+        }
+        executedActions.push(chosenAction);
+      }
 
       console.log("\n=== Post-Execution Snapshot Summary ===");
       const newSummary = summarizeSnapshot(latestSnapshot);

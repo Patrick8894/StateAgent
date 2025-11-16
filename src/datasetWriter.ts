@@ -128,7 +128,6 @@ export async function writeStateToDataset(params: WriteStateParams) {
           value: (action as any).value ?? null,
           direction: (action as any).direction ?? null,
           pixels: (action as any).pixels ?? null,
-          score: action.score,
           reason: action.reason,
         }
       : null,

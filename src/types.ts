@@ -104,24 +104,22 @@ export type CandidateAction =
   | {
       kind: "click";
       elementId: ElementId;
-      score: number;
-      reason: string;
+      reason?: string;
       elementText?: string;
     }
   | {
       kind: "type";
       elementId: ElementId;
       value: string;
-      score: number;
-      reason: string;
+      reason?: string;
       fieldLabel?: string;
+      ariaLabel?: string;
     }
   | {
       kind: "scroll";
       direction: "up" | "down";
       pixels: number;
-      score: number;
-      reason: string;
+      reason?: string;
     };
 
 /**

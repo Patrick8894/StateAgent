@@ -71,7 +71,7 @@ async function executeClick(
     throw new Error(`Invalid elementId for click: "${action.elementId}"`);
   }
 
-  const timeoutMs = config.actionTimeoutMs ?? 5000;
+  const timeoutMs = config.actionTimeoutMs ?? 3000;
 
   // Rebuild the *same* clickable list used in curateCandidateActions and
   // return the element at the given index.
@@ -169,9 +169,24 @@ async function executeClick(
       const ariaLabel = normalizeText(htmlEl.getAttribute("aria-label"));
       const title = normalizeText(htmlEl.getAttribute("title"));
       const href = (htmlEl as HTMLAnchorElement).href || null;
+      const role = htmlEl.getAttribute("role");
+      const tag = htmlEl.tagName.toLowerCase();
 
       if (!visible) continue;
       if (!text && !ariaLabel && !title && !href) continue;
+
+      const isButtonLike =
+        tag === "button" ||
+        tag === "a" ||
+        role === "button" ||
+        role === "menuitem" ||
+        role === "tab" ||
+        role === "treeitem" ||
+        role === "link";
+
+      if (!isButtonLike && text.length > 120) {
+        continue;
+      }
 
       clickablesArr.push({
         element: htmlEl,
@@ -208,20 +223,34 @@ async function executeClick(
   }, index);
 
   const element = handle.asElement();
-  if (!element) {
-    throw new Error(
-      `[ActionExecutor] Could not resolve element for elementId=${action.elementId} (index=${index})`
-    );
-  }
-
   if (config.debug) {
+    const tag = await element.evaluate(el => el.tagName);
+    const text = await element.evaluate(el => el.innerText);
+    const attrs = await element.evaluate(el =>
+      Array.from(el.attributes).map(a => `${a.name}="${a.value}"`)
+    );
+
     console.log(
-      `[ActionExecutor] CLICK on elementId=${action.elementId} (index=${index})`
+      `[ActionExecutor] CLICK on elementId=${action.elementId} (index=${index})\n` +
+      `  - tag: <${tag.toLowerCase()}>\n` +
+      `  - text: "${text?.trim()}"\n` +
+      `  - attrs: ${attrs.join(" ")}`
     );
   }
+  /// Try a normal click first, then fall back
+  try {
+    await element.click({ timeout: timeoutMs });
+  } catch (err: any) {
+    if (config.debug) {
+      console.warn(
+        `[ActionExecutor] Normal click failed, falling back to force click:`,
+        err?.message
+      );
+    }
 
-  await element.waitForElementState("visible", { timeout: timeoutMs });
-  await element.click({ timeout: timeoutMs });
+    // Fallback: bypass actionability checks
+    await element.click({ timeout: timeoutMs, force: true });
+  }
 }
 
 
@@ -320,7 +349,7 @@ export async function executeActionAndResnapshot(
     // 2) Wait a bit for things to settle
     try {
       // Try a short network idle wait (ignore failures)
-      await page.waitForLoadState("networkidle", { timeout: 3000 });
+      await page.waitForLoadState("networkidle", { timeout: 1000 });
     } catch {
       // ignore timeouts here — many SPAs keep long-lived connections
     }

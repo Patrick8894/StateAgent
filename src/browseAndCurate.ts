@@ -99,7 +99,7 @@ function getTopDialogBBox(snapshot: DomSnapshot): BBox | null {
  */
 export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
 
-  await waitForDomStable(page, 5000, 30000);
+  await waitForDomStable(page, 3000, 30000);
 
   const url = page.url();
   const viewportSize = page.viewportSize() || { width: 1280, height: 720 };

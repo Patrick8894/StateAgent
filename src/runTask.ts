@@ -108,8 +108,13 @@ export async function runTask(
         console.log(snapshotSummaryToText(summary));
       }
 
+      const screenshotBuffer = await page.screenshot({
+        fullPage: true,
+      });
+      const screenshotBase64 = screenshotBuffer.toString("base64");
+
       // 2. Check task completion
-      const completion = await checkTaskCompletion(taskText, summary, {
+      const completion = await checkTaskCompletion(taskText, summary, screenshotBase64,{
         model: config.model,
       });
 
@@ -170,7 +175,7 @@ export async function runTask(
       const executorCfg: ActionExecutorConfig = {
         debug: config.debug,
         postActionWaitMs: 500,
-        actionTimeoutMs: 5000,
+        actionTimeoutMs: 3000,
       };
 
       // 5. Execute action

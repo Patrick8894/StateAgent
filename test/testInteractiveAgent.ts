@@ -26,7 +26,7 @@ import {
 
 async function main() {
   const startUrl = "https://www.notion.so";
-  const taskGoal = "Change the application language of notion to Traditional Chinese"; // tweak as needed
+  const taskGoal = "Add a new page"; // tweak as needed
 
   console.log("Running interactive agent lab on:", startUrl);
   console.log("Task goal:", taskGoal);
@@ -149,7 +149,12 @@ async function main() {
       console.log("\n[Summary for completion check]");
       console.log(summaryText);
 
-      const result = await checkTaskCompletion(taskGoal, summary, {
+      const screenshotBuffer = await page.screenshot({
+        fullPage: true,
+      });
+      const screenshotBase64 = screenshotBuffer.toString("base64");
+
+      const result = await checkTaskCompletion(taskGoal, summary, screenshotBase64, {
         model: "gpt-4.1",
       });
 
@@ -251,7 +256,7 @@ async function main() {
       const executorCfg: ActionExecutorConfig = {
         debug: true,
         postActionWaitMs: 800,
-        actionTimeoutMs: 8000,
+        actionTimeoutMs: 3000,
       };
 
       const execResult = await executeActionAndResnapshot(
@@ -273,7 +278,7 @@ async function main() {
 
       latestSnapshot = newSnapshot;
       // Refresh candidates after the new state
-      latestCandidates =await curateCandidateActions(taskGoal, page);
+      latestCandidates = await curateCandidateActions(taskGoal, page);
 
       console.log("\n=== Post-Execution Snapshot Summary ===");
       const newSummary = summarizeSnapshot(latestSnapshot);

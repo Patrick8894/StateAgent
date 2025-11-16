@@ -19,6 +19,7 @@ export interface TaskCompletionOptions {
 export async function checkTaskCompletion(
   taskText: string,
   summary: SnapshotSummary,
+  screenshotBase64: string | null = null,
   options: TaskCompletionOptions
 ): Promise<TaskCompletionResult> {
 
@@ -46,12 +47,31 @@ Respond in JSON with two fields:
       apiKey: process.env.OPENAI_API_KEY,
     });
 
+  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+    { role: "system", content: "You are a UI task completion evaluator." },
+  ];
+
+  // Build user message with optional image
+  if (screenshotBase64) {
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: prompt },
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:image/png;base64,${screenshotBase64}`,
+          },
+        },
+      ],
+    } as any);
+  } else {
+    messages.push({ role: "user", content: prompt });
+  }
+
   const response = await client.chat.completions.create({
-    model: options.model,
-    messages: [
-      { role: "system", content: "You are a UI task completion evaluator." },
-      { role: "user", content: prompt },
-    ],
+    model: options.model, // make sure this is a vision-capable model
+    messages,
     temperature: 0,
   });
 

@@ -7,6 +7,7 @@ import {
   PlanStepContext,
   CandidateAction,
 } from "./types";
+import { waitForDomStable } from "./util/waitForDomStable";
 
 /**
  * Configuration for a single browse+curate run
@@ -22,53 +23,72 @@ export interface BrowseConfig {
 }
 
 /**
- * Map a URL to a storageState path under ./auth using encodeURIComponent.
- * Example: "https://linear.app/foo" -> "auth/https%3A%2F%2Flinear.app%2Ffoo.json"
+ * Return the path to the shared session file, if it exists.
+ * We use a single global session for all apps: auth/session.json
  */
-function getStorageStatePathForUrl(url: string): string | null {
+function getSharedStorageStatePath(): string | null {
   const authDir = path.join(process.cwd(), "auth");
-  const safeName = encodeURIComponent(url);
-  const fullPath = path.join(authDir, `${safeName}.json`);
-
-  if (fs.existsSync(fullPath)) {
-    return fullPath;
+  const statePath = path.join(authDir, "session.json");
+  if (fs.existsSync(statePath)) {
+    return statePath;
   }
   return null;
 }
 
 /**
  * Launch a browser and open a page at the given URL.
- * If a saved login session exists in ./auth for this URL, it will be loaded.
+ * If a shared login session exists in ./auth/session.json, it will be loaded.
  */
 export async function createBrowserAndPage(
   config: BrowseConfig
-): Promise<{ browser: Browser; page: Page }> {
+): Promise<{ context: BrowserContext; browser: Browser; page: Page }> {
   const browser = await chromium.launch({
     headless: config.headless ?? true,
   });
 
-  const storageStatePath = getStorageStatePathForUrl(config.startUrl);
+  const sharedStatePath = getSharedStorageStatePath();
   let context: BrowserContext;
 
-  if (storageStatePath) {
+  if (sharedStatePath) {
     console.log(
-      `[createBrowserAndPage] Using saved storage state: ${storageStatePath}`
+      `[createBrowserAndPage] Using shared storage state: ${sharedStatePath}`
     );
-    context = await browser.newContext({ storageState: storageStatePath });
+    context = await browser.newContext({ storageState: sharedStatePath });
   } else {
     context = await browser.newContext();
   }
 
   const page = await context.newPage();
 
-  // Optional app-specific login hook (for cases without saved state)
   if (config.loginFn) {
     await config.loginFn(page);
   }
 
-  await page.goto(config.startUrl, { waitUntil: "networkidle" });
+  await page.goto(config.startUrl, {
+    waitUntil: "domcontentloaded", // or "load"
+    timeout: 90_000,
+  });
 
-  return { browser, page };
+  await waitForDomStable(page, 3000, 15000);
+
+  return { context, browser, page };
+}
+
+type BBox = [number, number, number, number]; // [x, y, width, height]
+
+/**
+ * Get the bounding box of the "top" dialog/modal, if any.
+ *
+ * For now we treat the last dialog in DOM order as the top-most overlay.
+ * This works well for most modal stacks (each new modal is appended).
+ */
+function getTopDialogBBox(snapshot: DomSnapshot): BBox | null {
+  if (!snapshot.dialogs.length) return null;
+
+  const last = snapshot.dialogs[snapshot.dialogs.length - 1] as any;
+  if (!last.bbox) return null;
+
+  return last.bbox as BBox;
 }
 
 /**
@@ -78,6 +98,9 @@ export async function createBrowserAndPage(
  * of any specific app. We just collect semantic info (text, roles, labels, etc.).
  */
 export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
+
+  await waitForDomStable(page, 5000, 30000);
+
   const url = page.url();
   const viewportSize = page.viewportSize() || { width: 1280, height: 720 };
   const scrollY = await page.evaluate(() => window.scrollY || 0);
@@ -115,7 +138,8 @@ export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
     const clickablesArr: any[] = [];
     let clickableIndex = 0;
     const clickableSelector =
-      "button, [role='button'], a, [onclick], [tabindex], [role='menuitem']";
+  'button, [role="button"], a[href], [role="menuitem"], [role="link"], [role="tab"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
+
 
     document.querySelectorAll(clickableSelector).forEach((el) => {
       const htmlEl = el as HTMLElement;
@@ -129,9 +153,24 @@ export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
       const tag = htmlEl.tagName.toLowerCase();
       const classes = Array.from(htmlEl.classList);
 
+      const isButtonLike =
+        tag === "button" ||
+        tag === "a" ||
+        role === "button" ||
+        role === "menuitem" ||
+        role === "tab" ||
+        role === "treeitem" ||
+        role === "link";
+
       // Filter out invisible or empty things
       if (!visible) return;
       if (!text && !ariaLabel && !title && !href) return;
+
+      // If it's not clearly a button-like thing and the text is huge,
+      // it's probably a container with lots of content (e.g., whole modal body).
+      if (!isButtonLike && text.length > 120) {
+        return;
+      }
 
       clickablesArr.push({
         id: `c${clickableIndex++}`,
@@ -208,6 +247,24 @@ export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
       });
     });
 
+    // Deduplicate clickables by text/label/title/href + bbox
+    const dedupedClickables: any[] = [];
+    const seen = new Set<string>();
+
+    for (const c of clickablesArr) {
+      const key = [
+        c.text,
+        c.ariaLabel,
+        c.title,
+        c.href,
+        c.bbox.join(","),
+      ].join("|");
+
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dedupedClickables.push(c);
+    }
+
     const dialogsArr: any[] = [];
     let dialogIndex = 0;
 
@@ -248,7 +305,7 @@ export async function getDomSnapshot(page: Page): Promise<DomSnapshot> {
 
     return {
       headings: headingsArr,
-      clickables: clickablesArr,
+      clickables: dedupedClickables,
       inputs: inputsArr,
       dialogs: dialogsArr,
       fingerprint,
@@ -330,27 +387,176 @@ function scoreTextAgainstKeywords(
   return score;
 }
 
-/**
- * Curate candidate actions for a given step and DOM snapshot.
- *
- * This is purely deterministic (no LLM). It:
- *  - scores clickables against the step goal keywords
- *  - creates click actions for the top-scoring elements
- *  - creates type actions for formValues if provided
- *  - adds a scroll action if no strong clickable candidates are found
- */
-export function curateCandidateActions(
-  planStep: PlanStepContext,
-  snapshot: DomSnapshot,
-  maxActions = 10
-): CandidateAction[] {
-  const successSignals = planStep.successSignals ?? [];
-  const keywords = extractKeywords(planStep.goal, successSignals);
+function clip(text: string, max = 100): string {
+  if (!text) return "";
+  if (text.length <= max) return text;
+  return text.slice(0, max) + "...";
+}
 
+/**
+ * Curate candidate actions for a given GOAL and the current DOM (via Page).
+ *
+ * This version:
+ *  - uses structural signals (dialogs/menus/focus/ARIA) to scope to the "top" layer
+ *  - collects clickables inside that scope
+ *  - scores them against the goal
+ *  - adds a scroll action if no strong clickable matches are found
+ *
+ * Note: this variant does NOT yet create TYPE actions (no formValues here).
+ */
+export async function curateCandidateActions(
+  goal: string,
+  page: Page,
+  maxActions = 100
+): Promise<CandidateAction[]> {
+  const keywords = extractKeywords(goal);
   const actions: CandidateAction[] = [];
 
-  // 1) CLICK actions from clickables
-  const clickableScores = snapshot.clickables.map((el) => {
+  // 1) Gather clickables inside the current interactive scope in the page.
+  //    We do this entirely in the page context (no coordinates-based modal containment).
+  const rawClickables: {
+    id: string;
+    text: string;
+    ariaLabel: string | null;
+    title: string | null;
+    href: string | null;
+    bbox: BBox;
+  }[] = await page.evaluate(() => {
+    type BBox = [number, number, number, number];
+
+    const normalizeText = (t: string | null | undefined) =>
+      (t || "").replace(/\s+/g, " ").trim();
+
+    const isVisible = (el: Element) => {
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      if (
+        style.visibility === "hidden" ||
+        style.display === "none" ||
+        rect.width === 0 ||
+        rect.height === 0
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const overlaySelector =
+      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]';
+
+    const overlays = Array.from(
+      document.querySelectorAll<HTMLElement>(overlaySelector)
+    );
+
+    const active = document.activeElement as HTMLElement | null;
+    let activeOverlay: HTMLElement | null = null;
+    if (active) {
+      activeOverlay = active.closest(
+        'dialog[open], [role="dialog"], [role="menu"], [role="listbox"]'
+      ) as HTMLElement | null;
+    }
+
+    const scopeRoots: HTMLElement[] = [];
+
+    if (activeOverlay) {
+      scopeRoots.push(activeOverlay);
+    } else if (overlays.length) {
+      // fallback: last overlay in DOM (likely the top-most)
+      scopeRoots.push(overlays[overlays.length - 1]);
+    } else {
+      // no overlays at all → whole document is the scope
+      scopeRoots.push(document.body as HTMLElement);
+    }
+
+    // Also include ARIA-controlled popups from triggers inside the scope
+    const popupRoots: HTMLElement[] = [];
+    for (const root of scopeRoots) {
+      const triggers = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          "[aria-controls], [aria-haspopup]"
+        )
+      );
+      for (const trigger of triggers) {
+        const controlsId = trigger.getAttribute("aria-controls");
+        if (!controlsId) continue;
+        const popup = document.getElementById(controlsId) as HTMLElement | null;
+        if (popup) {
+          popupRoots.push(popup);
+        }
+      }
+    }
+
+    const allRoots = Array.from(new Set([...scopeRoots, ...popupRoots]));
+
+    const clickableSelector =
+  'button, [role="button"], a[href], [role="menuitem"], [role="link"], [role="tab"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
+
+
+    const elementsSet = new Set<HTMLElement>();
+    for (const root of allRoots) {
+      root
+        .querySelectorAll<HTMLElement>(clickableSelector)
+        .forEach((el) => elementsSet.add(el));
+    }
+
+    const clickablesArr: {
+      id: string;
+      text: string;
+      ariaLabel: string | null;
+      title: string | null;
+      href: string | null;
+      bbox: BBox;
+    }[] = [];
+
+    let idx = 0;
+    for (const el of elementsSet) {
+      const htmlEl = el as HTMLElement;
+      const rect = htmlEl.getBoundingClientRect();
+      const visible = isVisible(htmlEl);
+      const text = normalizeText(htmlEl.innerText || htmlEl.textContent || "");
+      const ariaLabel = normalizeText(htmlEl.getAttribute("aria-label"));
+      const title = normalizeText(htmlEl.getAttribute("title"));
+      const href = (htmlEl as HTMLAnchorElement).href || null;
+
+      if (!visible) continue;
+      if (!text && !ariaLabel && !title && !href) continue;
+
+      clickablesArr.push({
+        id: `c${idx++}`,
+        text,
+        ariaLabel,
+        title,
+        href,
+        bbox: [
+          Math.round(rect.x),
+          Math.round(rect.y),
+          Math.round(rect.width),
+          Math.round(rect.height),
+        ],
+      });
+    }
+
+    // Optional: dedupe by text+href+bbox
+    const deduped: typeof clickablesArr = [];
+    const seen = new Set<string>();
+    for (const c of clickablesArr) {
+      const key = [
+        c.text,
+        c.ariaLabel,
+        c.title,
+        c.href,
+        c.bbox.join(","),
+      ].join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(c);
+    }
+
+    return deduped;
+  });
+
+  // 2) Score clickables against the goal keywords
+  const clickableScores = rawClickables.map((el) => {
     const labelParts = [
       el.text,
       el.ariaLabel ?? "",
@@ -359,88 +565,63 @@ export function curateCandidateActions(
     ].join(" ");
     let score = scoreTextAgainstKeywords(labelParts, keywords);
 
-    // Bonus for common affordance words that align loosely with the goal
+    const lowerGoal = goal.toLowerCase();
     const lower = labelParts.toLowerCase();
-    if (planStep.goal.toLowerCase().includes("create")) {
+
+    if (lowerGoal.includes("create")) {
       if (lower.includes("create") || lower.includes("new")) score += 3;
     }
-    if (planStep.goal.toLowerCase().includes("filter")) {
+    if (lowerGoal.includes("filter")) {
       if (lower.includes("filter") || lower.includes("search")) score += 3;
     }
-    if (planStep.goal.toLowerCase().includes("settings")) {
-      if (lower.includes("settings") || lower.includes("preferences"))
-        score += 3;
+    if (lowerGoal.includes("settings") || lowerGoal.includes("preference")) {
+      if (lower.includes("settings") || lower.includes("preferences")) score += 3;
+    }
+    if (lowerGoal.includes("language")) {
+      if (lower.includes("language") || lower.includes("locale")) score += 3;
     }
 
-    // Very tiny bonus for larger elements (likely primary buttons)
-    const [, , w, h] = el.bbox;
+    const [, , w, h] = el.bbox as BBox;
     const area = w * h;
     if (area > 2000) score += 1;
 
     return { el, score };
   });
 
+  // 3) Turn top-scoring clickables into CLICK actions
   clickableScores
     .sort((a, b) => b.score - a.score)
     .slice(0, maxActions)
     .forEach(({ el, score }) => {
+      const rawText =
+        el.text || el.ariaLabel || el.title || el.href || "";
+      const clippedText = clip(rawText, 100);
+
       actions.push({
         kind: "click",
-        elementId: el.id,
+        elementId: el.id, // "cN" → must match parseElementIndex() expectations
         score,
-        reason: `Clickable "${el.text || el.ariaLabel || el.title || el.href}" matched goal`,
-        elementText: el.text || el.ariaLabel || el.title || el.href || "",
+        reason: `Clickable "${clippedText}" matched goal`,
+        elementText: clippedText,
       });
     });
 
-  // 2) TYPE actions from formValues, if any
-  if (planStep.formValues && Object.keys(planStep.formValues).length > 0) {
-    for (const [fieldName, value] of Object.entries(planStep.formValues)) {
-      const fieldKw = extractKeywords(fieldName);
-      let best: { el: DomSnapshot["inputs"][number]; score: number } | null =
-        null;
-
-      for (const el of snapshot.inputs) {
-        const labelParts = [
-          el.label ?? "",
-          el.placeholder ?? "",
-          el.name ?? "",
-        ].join(" ");
-        const score = scoreTextAgainstKeywords(labelParts, fieldKw);
-        if (!best || score > best.score) {
-          best = { el, score };
-        }
-      }
-
-      if (best && best.score > 0) {
-        actions.push({
-          kind: "type",
-          elementId: best.el.id,
-          value,
-          score: best.score + 1, // slight bump
-          reason: `Input "${best.el.label || best.el.placeholder || best.el.name}" matched field "${fieldName}"`,
-          fieldLabel: best.el.label || best.el.placeholder || best.el.name || "",
-        });
-      }
-    }
-  }
-
-  // 3) SCROLL action as fallback when we don't have strong click candidates
+  // 4) SCROLL action as fallback when we don't have strong click candidates
   const maxClickScore = clickableScores.reduce(
     (acc, c) => Math.max(acc, c.score),
     0
   );
   if (maxClickScore < 3) {
+    const viewport = page.viewportSize() || { width: 1280, height: 720 };
     actions.push({
       kind: "scroll",
       direction: "down",
-      pixels: Math.round(snapshot.viewport.height * 0.8),
+      pixels: Math.round(viewport.height * 0.8),
       score: 1,
       reason: "No strong clickable match found; propose scrolling down",
     });
   }
 
-  // Sort final actions by score (desc) and truncate
   actions.sort((a, b) => b.score - a.score);
   return actions.slice(0, maxActions);
 }

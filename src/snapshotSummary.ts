@@ -53,7 +53,7 @@ export function summarizeSnapshot(snapshot: DomSnapshot): SnapshotSummary {
 
   // 2) Dialogs / modals
   const hasModal = dialogs.length > 0;
-  const dialogSummaries = dialogs.slice(0, 3).map((d) => ({
+  const dialogSummaries = dialogs.slice(0, 10).map((d) => ({
     title: d.title,
     textSnippet: makeSnippet(d.text, 160),
   }));
@@ -91,17 +91,17 @@ export function summarizeSnapshot(snapshot: DomSnapshot): SnapshotSummary {
   }
 
   const primaryButtons = normalizeAndDedupe(primaryButtonCandidates, {
-    max: 10,
+    max: 50,
     minLength: 2,
   });
 
   const otherClickables = normalizeAndDedupe(otherClickableCandidates, {
-    max: 15,
+    max: 50,
     minLength: 2,
   });
 
   // 4) Inputs: small structural info for step completion + action selection
-  const inputSummaries = inputs.slice(0, 15).map((input) => ({
+  const inputSummaries = inputs.slice(0, 50).map((input) => ({
     id: input.id,
     label: input.label ?? null,
     placeholder: input.placeholder ?? null,
@@ -143,14 +143,14 @@ export function snapshotSummaryToText(summary: SnapshotSummary): string {
   if (summary.primaryButtons.length) {
     parts.push(
       `Primary buttons: ${summary.primaryButtons
-        .slice(0, 8)
+        .slice(0, 50)
         .join(" | ")}`
     );
   }
 
   if (summary.otherClickables.length) {
     parts.push(
-      `Other clickables: ${summary.otherClickables.slice(0, 10).join(" | ")}`
+      `Other clickables: ${summary.otherClickables.slice(0, 50).join(" | ")}`
     );
   }
 
@@ -158,7 +158,7 @@ export function snapshotSummaryToText(summary: SnapshotSummary): string {
     const inputLabels = summary.inputs
       .map((i) => i.label || i.placeholder || i.type || i.id)
       .filter(Boolean)
-      .slice(0, 10);
+      .slice(0, 50);
     if (inputLabels.length) {
       parts.push(`Inputs: ${inputLabels.join(" | ")}`);
     }

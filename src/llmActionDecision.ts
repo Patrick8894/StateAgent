@@ -1,8 +1,5 @@
-// src/llmActionDecision.ts
-
 import OpenAI from "openai";
 import {
-  PlanStepContext,
   SnapshotSummary,
   CandidateAction,
 } from "./types";
@@ -40,9 +37,7 @@ export interface ChosenAction {
  * Keep it simple and model-friendly (no DOM ids or low-level details).
  */
 interface ModelCandidate {
-  index: number; // index into the original candidates array
-  kind: CandidateAction["kind"];
-  score: number;
+  index: number; // index into the sorted+truncated candidates array
   description: string;
 }
 
@@ -54,41 +49,36 @@ function buildSystemPrompt(): string {
 You are an action-selection module in a web UI agent.
 
 Your job:
-- You receive a high-level goal for the current step, a summary of the current page,
-  and a small list of candidate actions.
+- You receive a high-level TASK GOAL and a compact summary of the current page,
+  plus a small list of candidate actions.
 - Each candidate action is already executable and safe.
-- You must choose the SINGLE best action to move toward the goal.
+- You must choose the SINGLE best action to move toward the task goal.
 - You may also choose ONE optional fallback action, in case the primary fails.
 
-Types:
-
-Step context:
-- step.goal: human-readable description of the step.
-- step.successSignals: short phrases that indicate the step is completed.
-- step.affordances: hints about likely useful UI elements.
+Task goal:
+- A natural-language description of what the user ultimately wants to achieve.
 
 Snapshot summary:
-- A compact description of the current page (headings, buttons, inputs, etc.).
+- A compact description of the current page (URL, headings, dialogs, inputs, etc.).
+- Clickable elements (buttons/links) are described mainly via the candidates.
 
 Candidates:
 - Each candidate has:
   - index: integer index into the provided candidates list (0-based)
-  - kind: "click" | "type" | "scroll"
-  - score: numeric relevance score (higher is better)
   - description: human-friendly description, including element text/label if present.
 
 You MUST return a JSON object with this exact shape:
 
 {
-  "primaryIndex": number,        // required, 0-based index into the provided candidates
+  "primaryIndex": number,         // required, 0-based index into the provided candidates
   "fallbackIndex": number | null, // optional, may be null
-  "explanation": string          // short explanation of why you chose these actions
+  "explanation": string           // short explanation of why you chose these actions
 }
 
 Rules:
 - primaryIndex MUST be a valid index from the given candidates.
 - fallbackIndex must be either null or another valid index (different from primaryIndex).
-- Prefer candidates with higher score that better match the goal and success signals.
+- Use the page summary (headings, dialogs, inputs) to understand context and disambiguate.
 - Avoid obviously destructive or unrelated actions.
 - Do NOT include any extra top-level fields.
 - Do NOT output comments or text outside the JSON object.
@@ -101,29 +91,27 @@ Rules:
 function buildModelCandidates(
   candidates: CandidateAction[],
   max: number
-): ModelCandidate[] {
+): { modelCandidates: ModelCandidate[]; topCandidates: CandidateAction[] } {
   const sorted = [...candidates].sort((a, b) => b.score - a.score);
-  const truncated = sorted.slice(0, max);
+  const topCandidates = sorted.slice(0, max);
 
-  const modelCands: ModelCandidate[] = truncated.map((c, idx) => {
+  const modelCandidates: ModelCandidate[] = topCandidates.map((c, idx) => {
     let description = "";
     if (c.kind === "click") {
-      description = `CLICK: "${c.elementText || "unknown element"}"`;
+      description = `CLICK: "${c.elementText || "unknown element"}" (score=${c.score})`;
     } else if (c.kind === "type") {
-      description = `TYPE: value="${c.value}" into field "${c.fieldLabel || c.elementId}"`;
+      description = `TYPE: value="${c.value}" into field "${c.fieldLabel || c.elementId}" (score=${c.score})`;
     } else if (c.kind === "scroll") {
-      description = `SCROLL: ${c.direction} by ${c.pixels}px`;
+      description = `SCROLL: ${c.direction} by ${c.pixels}px (score=${c.score})`;
     }
 
     return {
-      index: idx, // note: this is index into truncated list, not original
-      kind: c.kind,
-      score: c.score,
-      description: `${description} (score=${c.score}, reason=${c.reason})`,
+      index: idx, // index into topCandidates
+      description,
     };
   });
 
-  return modelCands;
+  return { modelCandidates, topCandidates };
 }
 
 /**
@@ -131,24 +119,19 @@ function buildModelCandidates(
  * We sorted/truncated candidates before sending them, so we must map back.
  */
 function mapModelIndexToCandidate(
-  originalCandidates: CandidateAction[],
   sortedTruncated: CandidateAction[],
   modelIndex: number | null | undefined
 ): CandidateAction | undefined {
   if (modelIndex === null || modelIndex === undefined) return undefined;
   if (modelIndex < 0 || modelIndex >= sortedTruncated.length) return undefined;
-  const chosen = sortedTruncated[modelIndex];
-
-  // `sortedTruncated` elements are references to objects from originalCandidates,
-  // so we can just return `chosen`.
-  return chosen;
+  return sortedTruncated[modelIndex];
 }
 
 /**
  * Main function: use an LLM to choose the best candidate action.
  *
  * Inputs:
- *  - step: the current planner step (goal + success signals + affordances)
+ *  - taskGoal: the global natural-language task the agent is trying to solve
  *  - snapshotSummary: compact summary of the page
  *  - candidates: curated candidate actions (deterministic)
  *
@@ -156,7 +139,7 @@ function mapModelIndexToCandidate(
  *  - { primary, fallback, explanation }
  */
 export async function decideActionWithLLM(
-  step: PlanStepContext,
+  taskGoal: string,
   snapshotSummary: SnapshotSummary,
   candidates: CandidateAction[],
   config: LlmActionDecisionConfig = {}
@@ -165,18 +148,12 @@ export async function decideActionWithLLM(
     throw new Error("decideActionWithLLM: no candidates provided");
   }
 
-  const model = config.model ?? "gpt-4.1-mini";
-  const maxCandidatesInPrompt = config.maxCandidatesInPrompt ?? 8;
+  const model = config.model ?? "gpt-4.1";
+  const maxCandidatesInPrompt = config.maxCandidatesInPrompt ?? 100;
 
-  // Build a human-readable summary of the page
-  const snapshotText = snapshotSummaryToText(snapshotSummary);
-
-  // Sort & truncate candidates by score, but keep a copy so we map correctly
-  const sortedByScore = [...candidates].sort((a, b) => b.score - a.score);
-  const topCandidates = sortedByScore.slice(0, maxCandidatesInPrompt);
-
-  const modelCandidates = buildModelCandidates(
-    topCandidates,
+  // 2) Sort & truncate candidates by score; prepare model-facing descriptions
+  const { modelCandidates, topCandidates } = buildModelCandidates(
+    candidates,
     maxCandidatesInPrompt
   );
 
@@ -187,22 +164,13 @@ export async function decideActionWithLLM(
   const systemPrompt = buildSystemPrompt();
 
   const userPayload = {
-    step: {
-      stepId: step.stepId,
-      goal: step.goal,
-      successSignals: step.successSignals,
-      affordances: step.affordances,
-    },
+    taskGoal,
     snapshotSummary: {
       url: snapshotSummary.url,
       headings: snapshotSummary.headings,
       hasModal: snapshotSummary.hasModal,
       dialogs: snapshotSummary.dialogs,
-      primaryButtons: snapshotSummary.primaryButtons,
-      otherClickables: snapshotSummary.otherClickables,
       inputs: snapshotSummary.inputs,
-      // Also include the textual representation for convenience
-      textualDescription: snapshotText,
     },
     candidates: modelCandidates,
   };
@@ -214,7 +182,7 @@ export async function decideActionWithLLM(
       {
         role: "user",
         content:
-          "Select the best primary and optional fallback action for the given step.\n" +
+          "Select the best primary and optional fallback action for the given TASK GOAL.\n" +
           "Here is the context JSON:\n\n" +
           JSON.stringify(userPayload, null, 2),
       },
@@ -248,14 +216,10 @@ export async function decideActionWithLLM(
       : "No explanation provided by model.";
 
   // Map back to actual CandidateAction objects
-  let primary = mapModelIndexToCandidate(
-    candidates,
-    topCandidates,
-    primaryIndex
-  );
+  let primary = mapModelIndexToCandidate(topCandidates, primaryIndex);
   let fallback =
     fallbackIndex !== null
-      ? mapModelIndexToCandidate(candidates, topCandidates, fallbackIndex)
+      ? mapModelIndexToCandidate(topCandidates, fallbackIndex)
       : undefined;
 
   // If model gave an invalid primary index, fall back to deterministic best
@@ -268,11 +232,6 @@ export async function decideActionWithLLM(
     fallback = undefined;
   }
 
-  // As an extra safeguard, if primary is missing for some reason, pick highest score
-  if (!primary) {
-    primary = sortedByScore[0];
-  }
-
   return {
     primary,
     fallback,
@@ -282,13 +241,12 @@ export async function decideActionWithLLM(
 
 /**
  * Optional: small CLI/debug runner to test this module in isolation.
- * Assumes you will provide a fake snapshotSummary + candidates in code.
  */
 if (require.main === module) {
   (async () => {
     console.log(
-      "This file is meant to be used by other modules (runTask, etc.).\n" +
-        "For now, add a simple test harness here if you want to debug locally."
+      "llmActionDecision.ts is intended to be used by the agent loop.\n" +
+        "Add a dedicated test file if you want to debug it in isolation."
     );
   })();
 }

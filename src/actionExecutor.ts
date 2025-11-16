@@ -71,10 +71,148 @@ async function executeClick(
     throw new Error(`Invalid elementId for click: "${action.elementId}"`);
   }
 
-  const clickableSelector =
-    "button, [role='button'], a, [onclick], [tabindex], [role='menuitem']";
+  const timeoutMs = config.actionTimeoutMs ?? 5000;
 
-  const locator = page.locator(clickableSelector).nth(index);
+  // Rebuild the *same* clickable list used in curateCandidateActions and
+  // return the element at the given index.
+  const handle = await page.evaluateHandle((idx: number) => {
+    type BBox = [number, number, number, number];
+
+    const normalizeText = (t: string | null | undefined) =>
+      (t || "").replace(/\s+/g, " ").trim();
+
+    const isVisible = (el: Element) => {
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      const style = window.getComputedStyle(el as HTMLElement);
+      if (
+        style.visibility === "hidden" ||
+        style.display === "none" ||
+        rect.width === 0 ||
+        rect.height === 0
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const overlaySelector =
+      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]';
+
+    const overlays = Array.from(
+      document.querySelectorAll<HTMLElement>(overlaySelector)
+    );
+
+    const active = document.activeElement as HTMLElement | null;
+    let activeOverlay: HTMLElement | null = null;
+    if (active) {
+      activeOverlay = active.closest(
+        'dialog[open], [role="dialog"], [role="menu"], [role="listbox"]'
+      ) as HTMLElement | null;
+    }
+
+    const scopeRoots: HTMLElement[] = [];
+
+    if (activeOverlay) {
+      scopeRoots.push(activeOverlay);
+    } else if (overlays.length) {
+      // fallback: last overlay in DOM (likely the top-most)
+      scopeRoots.push(overlays[overlays.length - 1]);
+    } else {
+      // no overlays at all → whole document is the scope
+      scopeRoots.push(document.body as HTMLElement);
+    }
+
+    // Also include ARIA-controlled popups from triggers inside the scope
+    const popupRoots: HTMLElement[] = [];
+    for (const root of scopeRoots) {
+      const triggers = Array.from(
+        root.querySelectorAll<HTMLElement>("[aria-controls], [aria-haspopup]")
+      );
+      for (const trigger of triggers) {
+        const controlsId = trigger.getAttribute("aria-controls");
+        if (!controlsId) continue;
+        const popup = document.getElementById(controlsId) as HTMLElement | null;
+        if (popup) {
+          popupRoots.push(popup);
+        }
+      }
+    }
+
+    const allRoots = Array.from(new Set([...scopeRoots, ...popupRoots]));
+
+    const clickableSelector =
+      'button, [role="button"], a[href], [role="menuitem"], [role="link"], [role="tab"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
+
+    const elementsSet = new Set<HTMLElement>();
+    for (const root of allRoots) {
+      root
+        .querySelectorAll<HTMLElement>(clickableSelector)
+        .forEach((el) => elementsSet.add(el));
+    }
+
+    type Clickable = {
+      element: HTMLElement;
+      text: string;
+      ariaLabel: string | null;
+      title: string | null;
+      href: string | null;
+      bbox: BBox;
+    };
+
+    const clickablesArr: Clickable[] = [];
+
+    for (const el of elementsSet) {
+      const htmlEl = el as HTMLElement;
+      const rect = htmlEl.getBoundingClientRect();
+      const visible = isVisible(htmlEl);
+      const text = normalizeText(htmlEl.innerText || htmlEl.textContent || "");
+      const ariaLabel = normalizeText(htmlEl.getAttribute("aria-label"));
+      const title = normalizeText(htmlEl.getAttribute("title"));
+      const href = (htmlEl as HTMLAnchorElement).href || null;
+
+      if (!visible) continue;
+      if (!text && !ariaLabel && !title && !href) continue;
+
+      clickablesArr.push({
+        element: htmlEl,
+        text,
+        ariaLabel,
+        title,
+        href,
+        bbox: [
+          Math.round(rect.x),
+          Math.round(rect.y),
+          Math.round(rect.width),
+          Math.round(rect.height),
+        ],
+      });
+    }
+
+    // Deduplicate like curateCandidateActions (by text+ariaLabel+title+href+bbox)
+    const deduped: HTMLElement[] = [];
+    const seen = new Set<string>();
+    for (const c of clickablesArr) {
+      const key = [
+        c.text,
+        c.ariaLabel,
+        c.title,
+        c.href,
+        c.bbox.join(","),
+      ].join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(c.element);
+    }
+
+    return deduped[idx] ?? null;
+  }, index);
+
+  const element = handle.asElement();
+  if (!element) {
+    throw new Error(
+      `[ActionExecutor] Could not resolve element for elementId=${action.elementId} (index=${index})`
+    );
+  }
 
   if (config.debug) {
     console.log(
@@ -82,13 +220,10 @@ async function executeClick(
     );
   }
 
-  await locator.waitFor({
-    state: "visible",
-    timeout: config.actionTimeoutMs ?? 5000,
-  });
-
-  await locator.click({ timeout: config.actionTimeoutMs ?? 5000 });
+  await element.waitForElementState("visible", { timeout: timeoutMs });
+  await element.click({ timeout: timeoutMs });
 }
+
 
 /**
  * Execute a TYPE action.

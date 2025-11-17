@@ -8,7 +8,7 @@ import { Page } from "playwright";
  */
 export async function waitForDomStable(
   page: Page,
-  stableDurationMs = 5000,
+  stableDurationMs = 3000,
   maxWaitMs = 30000
 ) {
   let lastHtmlSize = 0;

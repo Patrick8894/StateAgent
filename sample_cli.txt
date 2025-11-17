@@ -1,5 +1,5 @@
+npx ts-node src/runTask.ts "Notion" "https://www.notion.so" "Add a new page"
 npx ts-node src/runTask.ts "Notion" "https://www.notion.so" "Change the appearance of notion to night mode"
 npx ts-node src/runTask.ts "Notion" "https://www.notion.so" "Change the language of notion to traditional chinese"
-npx ts-node src/runTask.ts "Notion" "https://www.notion.so" "Add a new page"
-npx ts-node src/runTask.ts "Linear" "https://linear.app" "Add a new project with title 'Test Project'"
 npx ts-node src/runTask.ts "Linear" "https://linear.app" "Add a new issue with title 'Test Issue'"
+npx ts-node src/runTask.ts "Linear" "https://linear.app" "Add a new project with title 'Test Project' and description of 'Test description'"

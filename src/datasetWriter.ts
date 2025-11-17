@@ -86,7 +86,7 @@ export async function writeStateToDataset(params: WriteStateParams) {
 
   // Optionally crop modal if present
   let modalCropPath: string | null = null;
-  if (config.saveModalCrop && change.stateType === "modal") {
+  if (config.saveModalCrop && change?.stateType === "modal") {
     if (snapshot.dialogs.length > 0) {
       const dlg = snapshot.dialogs[0];
       modalCropPath = path.join(stateDir, "modal.png");

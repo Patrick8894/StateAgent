@@ -1,6 +1,6 @@
-# Softlight UI State Capture Agent
+# UI State Capture Agent
 
-This repository implements an automated **UI state capture agent** designed for the Softlight Take‑Home Assignment.
+This repository implements an automated **UI state capture agent** powered by Playwright and LLMs.
 
 The system observes live web applications (e.g., **Linear**, **Notion**) and autonomously:
 - Understands tasks in natural language  
@@ -165,7 +165,7 @@ This is the recommended workflow for debugging and demos.
 Example:
 
 ```bash
-npx ts-node src/runTask.ts "Linear" "https://linear.app/YOUR_TEAM" "Create a new project called Softlight Demo"
+npx ts-node src/runTask.ts "Linear" "https://linear.app/YOUR_TEAM" "Create a new project called Demo"
 ```
 
 The agent will:
